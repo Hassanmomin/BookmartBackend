@@ -1,3 +1,4 @@
+require('dotenv').config();
 const express = require('express')
 const fs = require('fs')
 const bodyParser = require('body-parser');
@@ -28,9 +29,9 @@ const uploads = multer({ storage });
 
 //cloudinary 
 cloudinary.config({
-    cloud_name: 'dhycysjyl',
-    api_key: '458872239554352',
-    api_secret: 'L8S_FxCMT6ah8E2OwLeqsfZ4ROc'
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
 });
 const uploadImages = async (files) => {
     const urls = [];
@@ -57,7 +58,7 @@ const uploadImage = async (file) => {
 
 //mongodb connection
 const mongoose = require('mongoose');
-mongoose.connect('mongodb+srv://hassanmomin284_db_user:ndA4paPKZXdnljyO@cluster0.l1z7yzc.mongodb.net/BookMart?appName=Cluster0')
+mongoose.connect(process.env.MONGODB_URI)
     .then(() => console.log('mongoDb is connected'))
    
 
