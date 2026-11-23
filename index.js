@@ -112,6 +112,11 @@ const bookSchema = new mongoose.Schema({
     required: true,
     trim: true,
   },
+  location: {
+  name: String,
+  latitude: Number,
+  longitude: Number
+},
 
   price: {
     type: Number,
@@ -325,7 +330,7 @@ app.post('/update-profile',uploads.single('Image'),async (req, res) => {
 
 app.post('/add-book', uploads.array('images', 2), async (req, res) => {
     try {
-        const { userId, title, condition, description, price } = req.body;
+        const { userId, title, condition, description, price,locationName,latitude,longitude } = req.body;
         // Validation
         if (!userId || !title || !condition || !description || !price) {
             return res.status(400).json({
@@ -347,6 +352,11 @@ app.post('/add-book', uploads.array('images', 2), async (req, res) => {
             title,
             condition,
             description,
+            location: {
+                        name: locationName,
+                        latitude: Number(latitude),
+                        longitude: Number(longitude)
+                      },
             price: Number(price)
         });
         const savedBook = await newBook.save();
