@@ -7,11 +7,14 @@ const app = express();
 const cloudinary = require('cloudinary').v2;
 const http = require('http');
 const { Server } = require('socket.io');
+const helmet = require('helmet')
+const bycrypt = require('bcryptjs')
 
 //middlewares
 app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static('./uploads'));
+app.use(helmet())
 
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -246,7 +249,8 @@ app.post('/add-user', async (req, res) => {
         return res.status(404).json({ message: "Password must be greater than 8 characters" });
     }
     username = username.toLowerCase();
-    const newUser = new User({ username, email, password });
+    const hashPass = await bycrypt.hash(password,12)
+    const newUser = new User({ username, email, password: hashPass });
     await newUser.save()
     res.status(201).json({
         message: "User added successfully",
@@ -264,10 +268,18 @@ app.post('/login', async (req, res) => {
     if (!newUser) {
         return res.status(404).json({ message: 'Username not Found..!!' })
     }
-    if (newUser.password == pass) {
-        return res.status(202).json({ message: 'User Login Succesfull..!!', userId: newUser._id })
-    }
-    res.status(404).json({ message: 'Password is incorrect' })
+    const isMatch = await bycrypt.compare(pass, newUser.password);
+
+if (isMatch) {
+  return res.status(200).json({
+    message: 'User Login Successful',
+    userId: newUser._id
+  });
+}
+
+return res.status(401).json({
+  message: 'Password is incorrect'
+});
 })
 
 app.post('/setname', async (req, res) => {
