@@ -300,45 +300,165 @@ app.get('/users/:Id', async (req, res) => {
     res.json(newUser);
 })
 
-app.post('/update-profile',uploads.single('Image'),async (req, res) => {
 
+app.post('/update-profile', uploads.single('Image'), async (req, res) => {
+  try {
     let { Id, name, username, email, bio } = req.body;
-    if(!mongoose.isValidObjectId(Id)){
-        return res.status(400).json({message:'Invalid or missing userId'})
+
+    if (!mongoose.isValidObjectId(Id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid or missing userId'
+      });
     }
+
+    const existingUser = await User.findById(Id);
+
+    if (!existingUser) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
     let updateData = {};
-    if (name || username || email || bio || req.file) {
-        if (req.file) {
-            const url = await uploadImage(req.file);
-            updateData.profileImage = url;
-        }
-        if (name) {
-            updateData.name = name;
-        }
-        if (username) {
-            if (username !== username.toLowerCase()) {
-                let updatedUser = await User.findById(Id);
-                return res.status(404).json({ message: 'UserName Does not required UpperCase', data: updatedUser })
-            }
-            else {
-                updateData.username = username;
-            }
-        }
-        if (bio) {
-            updateData.bio = bio;
-        }
-        if (email) {
-            updateData.email = email;
-        }
-        let updatedUser = await User.findByIdAndUpdate(Id, updateData, { new: true });
-        return res.status(201).json({
-            message: 'Changes Successfully...',
-            data: updatedUser,
+
+    if (name) updateData.name = name;
+
+    if (username) {
+      if (username !== username.toLowerCase()) {
+        return res.status(400).json({
+          success: false,
+          message: 'Username must be lowercase'
         });
+      }
+      updateData.username = username;
     }
-    let updatedUser = await User.findById(Id, updateData);
-    res.status(404).json({ message: 'Enter Fields for Changes..?', data: updatedUser })
-})
+
+    if (email) updateData.email = email;
+
+    if (bio !== undefined) updateData.bio = bio;
+
+    let oldProfileImage = existingUser.profileImage;
+
+    // Upload new image
+    if (req.file) {
+      const newImageUrl = await uploadImage(req.file);
+      updateData.profileImage = newImageUrl;
+    }
+
+    // Save updated data in MongoDB
+    const updatedUser = await User.findByIdAndUpdate(
+      Id,
+      updateData,
+      { new: true }
+    );
+
+    // Delete old image only after new image is saved
+    if (req.file && oldProfileImage) {
+      try {
+        if (oldProfileImage.includes('res.cloudinary.com')) {
+
+          let publicId = new URL(oldProfileImage)
+            .pathname.split('/upload/')[1];
+
+          publicId = publicId.replace(/^v\d+\//, '');
+          publicId = publicId.replace(/\.[^/.]+$/, '');
+
+          const result = await cloudinary.uploader.destroy(publicId);
+
+          console.log('Old Profile Image Deleted:', result.result);
+        }
+      } catch (deleteError) {
+        console.log('Old Image Delete Error:', deleteError);
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Profile updated successfully',
+      data: updatedUser
+    });
+
+  } catch (error) {
+    console.log('Update Profile Error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
+app.post('/change-password', async (req, res) => {
+  try {
+
+    const { userId, oldPassword, newPassword } = req.body;
+
+    if (!userId || !oldPassword || !newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: 'All fields are required'
+      });
+    }
+
+    if (newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password must be at least 6 characters'
+      });
+    }
+
+    const user = await User.findById(userId);
+
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'User not found'
+      });
+    }
+
+    // Check old password
+    let isMatch = false;
+
+    try {
+      isMatch = await bycrypt.compare(oldPassword, user.password);
+    } catch (error) {
+      isMatch = false;
+    }
+
+    // Legacy plaintext password support
+    if (!isMatch && user.password === oldPassword) {
+      isMatch = true;
+    }
+
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        message: 'Old password is incorrect'
+      });
+    }
+
+    // Hash new password
+    const hashedPassword = await bycrypt.hash(newPassword, 12);
+
+    user.password = hashedPassword;
+    await user.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Password changed successfully'
+    });
+
+  } catch (error) {
+    console.log('Change password error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: 'Internal server error'
+    });
+  }
+});
 
 app.post('/add-book', uploads.array('images', 2), async (req, res) => {
     try {
@@ -385,6 +505,71 @@ app.post('/add-book', uploads.array('images', 2), async (req, res) => {
         });
     }
 });
+
+
+app.delete('/delete-book/:bookId', async (req, res) => {
+  try {
+    const { bookId } = req.params;
+    const { userId } = req.body;
+
+    // Validate IDs
+    if (
+      !mongoose.isValidObjectId(bookId) ||
+      !mongoose.isValidObjectId(userId)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid userId or bookId'
+      });
+    }
+
+    // Check book belongs to this user
+    const book = await Book.findOne({
+      _id: bookId,
+      userId: userId
+    });
+
+    if (!book) {
+      return res.status(404).json({
+        success: false,
+        message: 'Book not found or unauthorized'
+      });
+    }
+
+    // Delete images from Cloudinary
+    for (const imageUrl of book.images) {
+
+      const url = new URL(imageUrl);
+
+      let publicId = url.pathname.split('/upload/')[1];
+
+      // Remove version (v123456789/)
+      publicId = publicId.replace(/^v\d+\//, '');
+
+      // Remove file extension
+      publicId = publicId.replace(/\.[^/.]+$/, '');
+
+      const result = await cloudinary.uploader.destroy(publicId);
+    }
+
+    // Delete book from MongoDB
+    await Book.findByIdAndDelete(bookId);
+
+    res.status(200).json({
+      success: true,
+      message: 'Book and images deleted successfully'
+    });
+
+  } catch (error) {
+    console.log('Delete Book Error:', error);
+
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+});
+
 
 
 
