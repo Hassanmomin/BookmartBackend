@@ -232,8 +232,8 @@ const Message = mongoose.model('Message',messageSchema);
 
     //REST APIs
 app.post('/add-user', async (req, res) => {
-    let { username, email, password } = req.body;
-    if (!username || !email || !password) {
+    let { username, email, password, name } = req.body;
+    if (!username || !email || !password || !name) {
         return res.status(404).json({ message: 'Required All Fields..' })
     }
     if (!/^\S+$/.test(username)) {
@@ -250,7 +250,7 @@ app.post('/add-user', async (req, res) => {
     }
     username = username.toLowerCase();
     const hashPass = await bycrypt.hash(password,12)
-    const newUser = new User({ username, email, password: hashPass });
+    const newUser = new User({ username, email, password: hashPass, name });
     await newUser.save()
     res.status(201).json({
         message: "User added successfully",
@@ -282,17 +282,6 @@ return res.status(401).json({
 });
 })
 
-app.post('/setname', async (req, res) => {
-    const { Id, name } = req.body;
-    const updatedUser = await User.findByIdAndUpdate(
-        Id,
-        { name: name }
-    );
-    res.json({
-        success: true,
-        message: 'Name updated',
-    });
-})
 
 app.get('/users/:Id', async (req, res) => {
     const Id = req.params.Id;
