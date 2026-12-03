@@ -1210,13 +1210,23 @@ io.on('connection', (socket) => {
     chat.lastMessageAt = new Date();
 
     // Restore chat if sender previously deleted it
-const isDeleted = chat.deletedBy?.some(
+const isDeletedSeller = chat.deletedBy?.some(
   id => id.toString() === seller
 );
 
-if (isDeleted) {
+if (isDeletedSeller) {
   chat.deletedBy = chat.deletedBy.filter(
     id => id.toString() !== seller
+  );
+}
+
+const isDeletedBuyer = chat.deletedBy?.some(
+  id => id.toString() === buyer
+);
+
+if (isDeletedBuyer) {
+  chat.deletedBy = chat.deletedBy.filter(
+    id => id.toString() !== buyer
   );
 }
 
