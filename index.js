@@ -92,7 +92,7 @@ const bookSchema = new mongoose.Schema({
     required: true,
     validate: {
       validator: function (value) {
-        return value.length >= 1 && value.length <= 2;
+        return value.length >= 1 && value.length <= 4;
       },
       message: 'Book must have 1 or 2 images',
     },
@@ -195,6 +195,15 @@ const conversationSchema = new mongoose.Schema({
     type: Date,
     default: Date.now
   },
+  buyerUnreadCount: {
+  type: Number,
+  default: 0
+},
+
+sellerUnreadCount: {
+  type: Number,
+  default: 0
+},
   deletedBy: [
   {
     type: mongoose.Schema.Types.ObjectId,
@@ -449,7 +458,7 @@ app.post('/change-password', async (req, res) => {
   }
 });
 
-app.post('/add-book', uploads.array('images', 2), async (req, res) => {
+app.post('/add-book', uploads.array('images', 4), async (req, res) => {
     try {
         const { userId, title, condition, description, price,locationName,latitude,longitude } = req.body;
         // Validation
@@ -458,14 +467,13 @@ app.post('/add-book', uploads.array('images', 2), async (req, res) => {
                 message: 'All fields are required'
             });
         }
-        if (!req.files || req.files.length < 1 || req.files.length > 2) {
+        if (!req.files || req.files.length < 1 || req.files.length > 4) {
             return res.status(400).json({
                 message: 'Please upload 1 or 2 images'
             });
         }
         // Cloudinary upload
         const imageUrls = await uploadImages(req.files);
-        console.log('Cloudinary URLs:', imageUrls);
         // MongoDB save
         const newBook = new Book({
             userId,
@@ -916,30 +924,43 @@ app.post('/create-chat', async (req, res) => {
       });
     }
 
-    const sellerId = book.userId.toString();
+   const sellerId = book.userId.toString();
 
-    if (buyerId === sellerId) {
-      return res.status(400).json({
-        success: false,
-        message: 'You cannot chat with yourself'
-      });
-    }
+if (buyerId === sellerId) {
+  return res.status(400).json({
+    success: false,
+    message: 'You cannot chat with yourself'
+  });
+}
 
-    let chat = await Conversation.findOne({
-      buyerId,
-      sellerId,
-      bookId
-    });
+let chat = await Conversation.findOne({
+  buyerId,
+  sellerId,
+  bookId
+});
 
-    if (!chat) {
+if (!chat) {
+  chat = await Conversation.create({
+    buyerId,
+    sellerId,
+    bookId
+  });
+} else {
 
-      chat = await Conversation.create({
-        buyerId,
-        sellerId,
-        bookId
-      });
+  // Check karo current user deletedBy array mein hai ya nahi
+  const isDeleted = chat.deletedBy.some(
+    id => id.toString() === sellerId.toString()
+  );
 
-    }
+  // Agar deleted hai toh array se remove karo
+  if (isDeleted) {
+    chat.deletedBy = chat.deletedBy.filter(
+      id => id.toString() !== sellerId.toString()
+    );
+
+    await chat.save();
+  }
+}
 
     res.status(200).json({
       success: true,
@@ -986,26 +1007,20 @@ app.get('/messages/:chatId', async (req, res) => {
 });
 
 app.get('/chats/:userId', async (req, res) => {
-
   try {
-
     const userId = req.params.userId;
 
     const chats = await Conversation.find({
-  $or: [
-    { buyerId: userId },
-    { sellerId: userId }
-  ],
-
-  deletedBy: {
-    $ne: userId
-  }
-
-})
-.populate('buyerId', 'name username profileImage')
-.populate('sellerId', 'name username profileImage')
-.populate('bookId', 'title images price')
-.sort({ lastMessageAt: -1 });
+      $or: [
+        { buyerId: userId },
+        { sellerId: userId }
+      ],
+      deletedBy: { $ne: userId }
+    })
+      .populate('buyerId', 'name username profileImage')
+      .populate('sellerId', 'name username profileImage')
+      .populate('bookId', 'title images price')
+      .sort({ lastMessageAt: -1 });
 
     res.json({
       success: true,
@@ -1013,16 +1028,58 @@ app.get('/chats/:userId', async (req, res) => {
     });
 
   } catch (error) {
-
     console.log(error);
 
     res.status(500).json({
       success: false,
       message: error.message
     });
-
   }
+});
 
+
+app.put('/mark-chat-read/:chatId/:userId', async (req, res) => {
+  try {
+    const { chatId, userId } = req.params;
+
+    const chat = await Conversation.findById(chatId);
+
+    if (!chat) {
+      return res.status(404).json({
+        success: false,
+        message: 'Chat not found'
+      });
+    }
+
+    if (chat.buyerId.toString() === userId) {
+      chat.buyerUnreadCount = 0;
+    } 
+    else if (chat.sellerId.toString() === userId) {
+      chat.sellerUnreadCount = 0;
+    } 
+    else {
+      return res.status(403).json({
+        success: false,
+        message: 'Not allowed'
+      });
+    }
+
+    await chat.save();
+
+    // Real-time update
+    io.to(userId).emit('chat-updated');
+
+    res.status(200).json({
+      success: true,
+      message: 'Messages marked as read'
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
 });
 
 app.delete('/delete-chat/:chatId/:userId', async (req, res) => {
@@ -1085,6 +1142,7 @@ io.on('connection', (socket) => {
   socket.on('join-user', (userId) => {
 
   socket.userId = userId;
+  socket.join(userId);
 
   if (!onlineUsers.has(userId)) {
     onlineUsers.set(userId, new Set());
@@ -1109,85 +1167,91 @@ io.on('connection', (socket) => {
 
 
   // Send message
-  socket.on('send-message', async (data, callback) => {
-    try {
-      const { chatId, senderId, text } = data;
-      if (!chatId || !senderId || !text?.trim()) {
-        if (callback) {
-          callback({
-            success: false,
-            message: 'Required fields missing'
-          });
-        }
-        return;
-      }
-      const chat = await Conversation.findById(chatId);
-      if (!chat) {
-        if (callback) {
-          callback({
-            success: false,
-            message: 'Chat not found'
-          });
-        }
-        return;
-      }
-      // Sender chat ka member hona chahiye
-      if (
-        chat.buyerId.toString() !== senderId &&
-        chat.sellerId.toString() !== senderId
-      ) {
+ socket.on('send-message', async (data, callback) => {
+  try {
+    const { chatId, senderId, text } = data;
 
-        if (callback) {
-          callback({
-            success: false,
-            message: 'Not allowed'
-          });
-        }
-        return;
-      }
-      // MongoDB mein message save
-      const newMessage = await Message.create({
-        chatId,
-        senderId,
-        text: text.trim()
+    if (!chatId || !senderId || !text?.trim()) {
+      return callback?.({
+        success: false,
+        message: 'Required fields missing'
       });
-      // Last message update
-      chat.lastMessage = text.trim();
-      chat.lastMessageAt = new Date();
-      await chat.save();
-      // Sender details
-      const populatedMessage = await Message.findById(
-        newMessage._id
-      ).populate(
-        'senderId',
-        'name username profileImage'
-      );
-      // Dono users ko real-time message
-      io.to(chatId).emit(
-        'receive-message',
-        populatedMessage
-      );
-      // Chats list update event
-      io.to(chat.buyerId.toString()).emit('chat-updated');
-      io.to(chat.sellerId.toString()).emit('chat-updated');
-
-      if (callback) {
-        callback({
-          success: true,
-          data: populatedMessage
-        });
-      }
-    } catch (error) {
-
-      console.log('Send Message Error:', error);
-      if (callback) {
-        callback({
-          success: false,
-          message: error.message
-        });
-      }
     }
-  });
+
+    const chat = await Conversation.findById(chatId);
+
+    if (!chat) {
+      return callback?.({
+        success: false,
+        message: 'Chat not found'
+      });
+    }
+
+    const sender = String(senderId).trim();
+    const buyer = chat.buyerId.toString();
+    const seller = chat.sellerId.toString();
+
+
+    if (sender !== buyer && sender !== seller) {
+      return callback?.({
+        success: false,
+        message: 'Sender is not a participant'
+      });
+    }
+
+    const newMessage = await Message.create({
+      chatId,
+      senderId: sender,
+      text: text.trim()
+    });
+
+
+    chat.lastMessage = text.trim();
+    chat.lastMessageAt = new Date();
+
+    // Restore chat if sender previously deleted it
+const isDeleted = chat.deletedBy?.some(
+  id => id.toString() === seller
+);
+
+if (isDeleted) {
+  chat.deletedBy = chat.deletedBy.filter(
+    id => id.toString() !== seller
+  );
+}
+
+// Increment receiver's unread count
+if (sender === buyer) {
+  chat.sellerUnreadCount += 1;
+} else {
+  chat.buyerUnreadCount += 1;
+}
+
+await chat.save();
+
+    const populatedMessage = await Message.findById(
+      newMessage._id
+    ).populate('senderId', 'name username profileImage');
+
+    io.to(chatId).emit('receive-message', populatedMessage);
+
+    io.to(buyer).emit('chat-updated');
+    io.to(seller).emit('chat-updated');
+
+    callback?.({
+      success: true,
+      data: populatedMessage
+    });
+
+  } catch (error) {
+    console.log('Send Message Error:', error);
+
+    callback?.({
+      success: false,
+      message: error.message
+    });
+  }
+});
 
   socket.on('disconnect', () => {
 
