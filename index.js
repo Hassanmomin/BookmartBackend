@@ -9,6 +9,10 @@ const http = require('http');
 const { Server } = require('socket.io');
 const helmet = require('helmet')
 const bycrypt = require('bcryptjs')
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getMessaging } = require('firebase-admin/messaging');
+
+const serviceAccount = require('./firebase-service-account.json');
 
 //middlewares
 app.use(cors());
@@ -59,6 +63,15 @@ const uploadImage = async (file) => {
     return result.secure_url;
 };
 
+const firebaseApp = initializeApp({
+    credential: cert(serviceAccount),
+});
+
+const messaging = getMessaging(firebaseApp);
+
+console.log('Firebase Admin initialized successfully');
+
+
 //mongodb connection
 const mongoose = require('mongoose');
 mongoose.connect(process.env.MONGODB_URI)
@@ -75,7 +88,12 @@ const userSchema = new mongoose.Schema({
     },
     password: String,
     bio: String,
-    profileImage: String
+    profileImage: String,
+    // Firebase Push Notification Tokens
+    fcmTokens: {
+        type: [String],
+        default: []
+    }
 }, {
     versionKey: false
 });
@@ -291,6 +309,56 @@ return res.status(401).json({
 });
 })
 
+// Save Firebase FCM Token
+app.post('/save-fcm-token', async (req, res) => {
+    try {
+        const { userId, token } = req.body;
+
+        if (!userId || !token) {
+            return res.status(400).json({
+                success: false,
+                message: 'userId and token are required'
+            });
+        }
+
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid userId'
+            });
+        }
+
+        const user = await User.findByIdAndUpdate(
+            userId,
+            {
+                $addToSet: {
+                    fcmTokens: token
+                }
+            },
+            { new: true }
+        );
+
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'FCM Token saved successfully'
+        });
+
+    } catch (error) {
+        console.log('Save FCM Token Error:', error);
+
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+});
 
 app.get('/users/:Id', async (req, res) => {
     const Id = req.params.Id;
@@ -1242,6 +1310,83 @@ await chat.save();
     const populatedMessage = await Message.findById(
       newMessage._id
     ).populate('senderId', 'name username profileImage');
+
+
+// Send push notification to receiver
+try {
+  // Identify receiver
+  const receiverId = sender === buyer ? seller : buyer;
+
+  // Get receiver's saved FCM tokens
+  const receiver = await User.findById(receiverId).select('fcmTokens');
+
+  if (receiver?.fcmTokens?.length > 0) {
+    const senderName =
+      populatedMessage.senderId?.name ||
+      populatedMessage.senderId?.username ||
+      'New Message';
+
+    const tokens = receiver.fcmTokens;
+
+    const response = await messaging.sendEachForMulticast({
+      tokens,
+
+      notification: {
+        title: senderName,
+        body: text.trim(),
+      },
+
+      data: {
+        type: 'chat',
+        chatId: String(chatId),
+        senderId: String(sender),
+        receiverId: String(receiverId),
+        senderName: String(senderName),
+        message: String(text.trim()),
+      },
+
+      android: {
+        priority: 'high',
+      },
+    });
+
+    console.log(
+      'Push Notifications:',
+      response.successCount,
+      'successful,',
+      response.failureCount,
+      'failed'
+    );
+
+    // Remove invalid or expired FCM tokens
+    const invalidTokens = [];
+
+    response.responses.forEach((result, index) => {
+      if (
+        !result.success &&
+        (
+          result.error?.code === 'messaging/registration-token-not-registered' ||
+          result.error?.code === 'messaging/invalid-registration-token'
+        )
+      ) {
+        invalidTokens.push(tokens[index]);
+      }
+    });
+
+    if (invalidTokens.length > 0) {
+      await User.findByIdAndUpdate(receiverId, {
+        $pull: {
+          fcmTokens: { $in: invalidTokens },
+        },
+      });
+    }
+  } else {
+    console.log('Receiver has no FCM tokens');
+  }
+} catch (notificationError) {
+  console.log('Push Notification Error:', notificationError);
+}
+
 
     io.to(chatId).emit('receive-message', populatedMessage);
 
