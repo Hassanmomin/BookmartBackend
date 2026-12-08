@@ -1203,6 +1203,10 @@ app.delete('/delete-chat/:chatId/:userId', async (req, res) => {
 
 });
 
+
+const onlineUsers = new Map();
+
+
 io.on('connection', (socket) => {
 
   console.log('Socket Connected:', socket.id);
@@ -1315,79 +1319,101 @@ await chat.save();
 
 
 // Send push notification to receiver
+
+// Send push notification only if receiver is offline
 try {
+
   // Identify receiver
   const receiverId = sender === buyer ? seller : buyer;
 
-  // Get receiver's saved FCM tokens
-  const receiver = await User.findById(receiverId).select('fcmTokens');
+  // Check if receiver is online
+  const userSockets = onlineUsers.get(String(receiverId));
 
-  if (receiver?.fcmTokens?.length > 0) {
-    const senderName =
-      populatedMessage.senderId?.name ||
-      populatedMessage.senderId?.username ||
-      'New Message';
+  const isReceiverOnline = userSockets && userSockets.size > 0;
 
-    const tokens = receiver.fcmTokens;
+  if (!isReceiverOnline) {
 
-    const response = await messaging.sendEachForMulticast({
-      tokens,
+    console.log('Receiver is OFFLINE. Sending push notification.');
 
-      notification: {
-        title: senderName,
-        body: text.trim(),
-      },
+    // Get receiver's saved FCM tokens
+    const receiver = await User.findById(receiverId).select('fcmTokens');
 
-      data: {
-        type: 'chat',
-        chatId: String(chatId),
-        senderId: String(sender),
-        receiverId: String(receiverId),
-        senderName: String(senderName),
-        message: String(text.trim()),
-      },
+    if (receiver?.fcmTokens?.length > 0) {
 
-      android: {
-        priority: 'high',
-      },
-    });
+      const senderName =
+        populatedMessage.senderId?.name ||
+        populatedMessage.senderId?.username ||
+        'New Message';
 
-    console.log(
-      'Push Notifications:',
-      response.successCount,
-      'successful,',
-      response.failureCount,
-      'failed'
-    );
+      const tokens = receiver.fcmTokens;
 
-    // Remove invalid or expired FCM tokens
-    const invalidTokens = [];
+      const response = await messaging.sendEachForMulticast({
+        tokens,
 
-    response.responses.forEach((result, index) => {
-      if (
-        !result.success &&
-        (
-          result.error?.code === 'messaging/registration-token-not-registered' ||
-          result.error?.code === 'messaging/invalid-registration-token'
-        )
-      ) {
-        invalidTokens.push(tokens[index]);
-      }
-    });
+        notification: {
+          title: senderName,
+          body: text.trim(),
+        },
 
-    if (invalidTokens.length > 0) {
-      await User.findByIdAndUpdate(receiverId, {
-        $pull: {
-          fcmTokens: { $in: invalidTokens },
+        data: {
+          type: 'chat',
+          chatId: String(chatId),
+          senderId: String(sender),
+          receiverId: String(receiverId),
+          senderName: String(senderName),
+          message: String(text.trim()),
+        },
+
+        android: {
+          priority: 'high',
         },
       });
+
+      console.log(
+        'Push Notifications:',
+        response.successCount,
+        'successful,',
+        response.failureCount,
+        'failed'
+      );
+
+      // Remove invalid FCM tokens
+      const invalidTokens = [];
+
+      response.responses.forEach((result, index) => {
+        if (
+          !result.success &&
+          (
+            result.error?.code === 'messaging/registration-token-not-registered' ||
+            result.error?.code === 'messaging/invalid-registration-token'
+          )
+        ) {
+          invalidTokens.push(tokens[index]);
+        }
+      });
+
+      if (invalidTokens.length > 0) {
+        await User.findByIdAndUpdate(receiverId, {
+          $pull: {
+            fcmTokens: { $in: invalidTokens },
+          },
+        });
+      }
+
+    } else {
+      console.log('Receiver has no FCM tokens');
     }
+
   } else {
-    console.log('Receiver has no FCM tokens');
+
+    console.log('Receiver is ONLINE. Push notification skipped.');
+
   }
+
 } catch (notificationError) {
   console.log('Push Notification Error:', notificationError);
 }
+
 
 
     io.to(chatId).emit('receive-message', populatedMessage);
@@ -1435,7 +1461,7 @@ try {
 
 });
 
-const onlineUsers = new Map();
+
 
 
 const PORT = process.env.PORT || 3000;
